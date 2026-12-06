@@ -106,6 +106,74 @@ pub fn align_snippets_with_threshold(
     Ok(align(input, snippets, fuzzy_threshold))
 }
 
+#[inline]
+fn is_cjk(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3040}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
+#[inline]
+fn overlaps_any(start: usize, end: usize, used: &[(usize, usize)]) -> bool {
+    used.iter().any(|&(u_start, u_end)| start < u_end && u_start < end)
+}
+
+fn find_exact_span(
+    input: &str,
+    snippet: &str,
+    input_chars: &[InputChar],
+    used: &[(usize, usize)],
+) -> Option<(usize, usize)> {
+    let mut search_from = 0usize;
+    let mut first_hit = None;
+    while let Some(rel) = input[search_from..].find(snippet) {
+        let start_byte = search_from + rel;
+        let end_byte = start_byte + snippet.len();
+        let start = input_chars.partition_point(|c| c.byte_offset < start_byte);
+        let end = input_chars.partition_point(|c| c.byte_offset < end_byte);
+        if !overlaps_any(start, end, used) {
+            return Some((start, end));
+        }
+        first_hit.get_or_insert((start, end));
+        let step = input[start_byte..].chars().next().map_or(1, char::len_utf8);
+        search_from = start_byte + step;
+        if search_from >= input.len() {
+            break;
+        }
+    }
+    first_hit
+}
+
+fn find_normalized_span(
+    haystack: &str,
+    source_chars: &[usize],
+    needle: &str,
+    used: &[(usize, usize)],
+) -> Option<(usize, usize)> {
+    let mut search_from = 0usize;
+    let mut first_hit = None;
+    while let Some(rel) = haystack[search_from..].find(needle) {
+        let start = search_from + rel;
+        let last = start + needle.len() - 1;
+        let span = (source_chars[start], source_chars[last] + 1);
+        if !overlaps_any(span.0, span.1, used) {
+            return Some(span);
+        }
+        first_hit.get_or_insert(span);
+        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+        search_from = start + step;
+        if search_from >= haystack.len() {
+            break;
+        }
+    }
+    first_hit
+}
+
 fn align(input: &str, snippets: &[String], fuzzy_threshold: f64) -> AlignResult {
     let mut input_chars = Vec::with_capacity(input.len() / 2 + 1);
     let mut current_line = 1;
@@ -123,15 +191,14 @@ fn align(input: &str, snippets: &[String], fuzzy_threshold: f64) -> AlignResult 
 
     let mut normalized_input = None;
     let mut fuzzy_input = None;
+    let mut used_spans: Vec<(usize, usize)> = Vec::with_capacity(snippets.len());
     let mut matches = Vec::with_capacity(snippets.len());
 
     for snippet in snippets {
         let span = if snippet.is_empty() {
             None
-        } else if let Some(start_byte) = input.find(snippet) {
-            let end_byte = start_byte + snippet.len();
-            let start = input_chars.partition_point(|c| c.byte_offset < start_byte);
-            let end = input_chars.partition_point(|c| c.byte_offset < end_byte);
+        } else if let Some((start, end)) = find_exact_span(input, snippet, &input_chars, &used_spans)
+        {
             Some(("exact", start, end, 1.0))
         } else {
             let needle = collapse_whitespace(snippet);
@@ -140,15 +207,8 @@ fn align(input: &str, snippets: &[String], fuzzy_threshold: f64) -> AlignResult 
             } else {
                 let (haystack, source_chars) =
                     normalized_input.get_or_insert_with(|| normalized_source(input));
-                haystack.find(&needle).map(|start| {
-                    let last = start + needle.len() - 1;
-                    (
-                        "normalized",
-                        source_chars[start],
-                        source_chars[last] + 1,
-                        1.0,
-                    )
-                })
+                find_normalized_span(haystack, source_chars, &needle, &used_spans)
+                    .map(|(start, end)| ("normalized", start, end, 1.0))
             }
         };
 
@@ -162,7 +222,7 @@ fn align(input: &str, snippets: &[String], fuzzy_threshold: f64) -> AlignResult 
             }
             fuzzy_input
                 .get_or_insert_with(|| FuzzyText::new_indexed(input))
-                .best_match(&needle, fuzzy_threshold)
+                .best_match(&needle, fuzzy_threshold, &used_spans)
                 .map(|(start, end, score)| {
                     let ceiling = (1.0 - f64::EPSILON).max(fuzzy_threshold);
                     ("fuzzy", start, end, score.min(ceiling))
@@ -182,6 +242,7 @@ fn align(input: &str, snippets: &[String], fuzzy_threshold: f64) -> AlignResult 
             confidence: 0.0,
         };
         if let Some((method, start, end, confidence)) = span {
+            used_spans.push((start, end));
             record.matched = true;
             record.method = Some(method.to_string());
             record.start_line = Some(input_chars[start].line_number);
@@ -294,19 +355,44 @@ impl FuzzyText {
         let mut tokens = Vec::new();
         let mut source_index = 0;
         let mut input = text.chars().peekable();
+        let mut saw_whitespace = false;
 
-        while input.peek().is_some() {
-            if input.next_if(|ch| ch.is_whitespace()).is_some() {
+        while let Some(&peeked) = input.peek() {
+            if peeked.is_whitespace() {
+                input.next();
                 source_index += 1;
+                saw_whitespace = true;
+                continue;
+            }
+
+            if is_cjk(peeked) {
+                input.next();
+                let source_start = source_index;
+                source_index += 1;
+                if saw_whitespace && !chars.is_empty() {
+                    chars.push(' ');
+                }
+                saw_whitespace = false;
+                let normalized_start = chars.len();
+                chars.push(peeked);
+                let hash = hash_chars(&chars[normalized_start..]);
+                tokens.push(Token {
+                    normalized_start,
+                    normalized_end: chars.len(),
+                    source_start,
+                    source_end: source_index,
+                    hash,
+                });
                 continue;
             }
 
             let source_start = source_index;
-            if !chars.is_empty() {
+            if saw_whitespace && !chars.is_empty() {
                 chars.push(' ');
             }
+            saw_whitespace = false;
             let normalized_start = chars.len();
-            while let Some(ch) = input.next_if(|ch| !ch.is_whitespace()) {
+            while let Some(ch) = input.next_if(|&ch| !ch.is_whitespace() && !is_cjk(ch)) {
                 source_index += 1;
                 let ch = match ch {
                     '\u{0640}' | '\u{064B}'..='\u{065F}' => continue,
@@ -407,7 +493,9 @@ impl FuzzyText {
         index: usize,
         needle: &[char],
         threshold: f64,
+        used: &[(usize, usize)],
         best: &mut Option<(usize, usize, f64)>,
+        fallback_best: &mut Option<(usize, usize, f64)>,
         previous: &mut Vec<usize>,
         current: &mut Vec<usize>,
     ) {
@@ -463,22 +551,34 @@ impl FuzzyText {
             if end == needle.len() && previous[end] <= max_edits {
                 let width = length.max(needle.len());
                 let score = (width - previous[end]) as f64 / width as f64;
-                if score >= threshold
-                    && best.is_none_or(|(prior_start, _, prior)| {
+                if score >= threshold {
+                    let target = if overlaps_any(first.source_start, token.source_end, used) {
+                        &mut *fallback_best
+                    } else {
+                        &mut *best
+                    };
+                    if target.is_none_or(|(prior_start, _, prior)| {
                         score > prior || (score == prior && first.source_start < prior_start)
-                    })
-                {
-                    *best = Some((first.source_start, token.source_end, score));
+                    }) {
+                        *target = Some((first.source_start, token.source_end, score));
+                    }
                 }
             }
         }
     }
 
-    fn best_match(&self, query: &FuzzyText, threshold: f64) -> Option<(usize, usize, f64)> {
+    fn best_match(
+        &self,
+        query: &FuzzyText,
+        threshold: f64,
+        used: &[(usize, usize)],
+    ) -> Option<(usize, usize, f64)> {
         let needle = &query.chars;
         if needle.is_empty() || self.tokens.is_empty() {
             return None;
         }
+
+        let mut fallback_best: Option<(usize, usize, f64)> = None;
 
         // 1. Exact normalization-equivalent check via rarest query token in token_index.
         if !query.tokens.is_empty() {
@@ -513,7 +613,10 @@ impl FuzzyText {
                         if last.normalized_end - first.normalized_start == needle.len()
                             && &self.chars[first.normalized_start..last.normalized_end] == needle
                         {
-                            return Some((first.source_start, last.source_end, 1.0));
+                            if !overlaps_any(first.source_start, last.source_end, used) {
+                                return Some((first.source_start, last.source_end, 1.0));
+                            }
+                            fallback_best.get_or_insert((first.source_start, last.source_end, 1.0));
                         }
                     }
                 }
@@ -538,7 +641,7 @@ impl FuzzyText {
                 ((1.0 - threshold) * init_max_len.max(needle.len()) as f64).ceil() as usize;
             let min_global = bits.len().saturating_sub(init_max_edits.saturating_mul(3));
             if global_hits < min_global {
-                return None;
+                return fallback_best;
             }
             bits
         } else {
@@ -580,7 +683,16 @@ impl FuzzyText {
             seed_starts.sort_unstable();
             seed_starts.dedup();
             for &idx in &seed_starts {
-                self.score_start(idx, needle, threshold, &mut best, &mut previous, &mut current);
+                self.score_start(
+                    idx,
+                    needle,
+                    threshold,
+                    used,
+                    &mut best,
+                    &mut fallback_best,
+                    &mut previous,
+                    &mut current,
+                );
             }
         }
 
@@ -643,13 +755,15 @@ impl FuzzyText {
                     index,
                     needle,
                     threshold,
+                    used,
                     &mut best,
+                    &mut fallback_best,
                     &mut previous,
                     &mut current,
                 );
             }
         }
 
-        best
+        best.or(fallback_best)
     }
 }

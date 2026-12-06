@@ -279,3 +279,46 @@ fn test_ansi_and_control_lines_preserve_following_text() {
         serde_json::json!({"text": "keep", "lines_in": 4, "lines_out": 1})
     );
 }
+
+#[test]
+fn repeated_mentions_advance_to_distinct_spans() {
+    let input = "Line 1: Aspirin 100mg daily.\nLine 2: Patient tolerates Aspirin 100mg well.\nLine 3: Continue Aspirin 100mg.";
+    let snippets = r#"["Aspirin 100mg","Aspirin 100mg","Aspirin 100mg","Asprin 100mg","Asprin 100mg"]"#;
+    let (stdout, stderr, success) = run_cli(&["align", "--snippets", snippets], Some(input));
+    assert!(success, "{stderr}");
+    let result: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let m = result["matches"].as_array().unwrap();
+    assert_eq!(m[0]["start_line"], 1);
+    assert_eq!(m[1]["start_line"], 2);
+    assert_eq!(m[2]["start_line"], 3);
+    // All 3 occurrences already claimed; fuzzy fallback still resolves deterministically.
+    assert_eq!(m[3]["matched"], true);
+    assert_eq!(m[3]["method"], "fuzzy");
+    assert_eq!(m[4]["matched"], true);
+}
+
+#[test]
+fn cjk_zero_space_exact_and_fuzzy_alignment() {
+    let input = "東京の病院は新しい医療記録システムを導入しました。\n北京的研究团队发布了结构化抽取工具。";
+    let snippets = r#"["医療記録システム","医療記録シスデム","结构化抽取工具"]"#;
+    let (stdout, stderr, success) = run_cli(&["align", "--snippets", snippets], Some(input));
+    assert!(success, "{stderr}");
+    let result: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let m = result["matches"].as_array().unwrap();
+    assert_eq!(m[0]["matched"], true);
+    assert_eq!(m[0]["method"], "exact");
+    assert_eq!(m[0]["start_line"], 1);
+    let s0 = m[0]["start_byte"].as_u64().unwrap() as usize;
+    let e0 = m[0]["end_byte"].as_u64().unwrap() as usize;
+    assert_eq!(&input[s0..e0], "医療記録システム");
+
+    assert_eq!(m[1]["matched"], true);
+    assert_eq!(m[1]["method"], "fuzzy");
+    assert_eq!(m[1]["start_line"], 1);
+    let s1 = m[1]["start_byte"].as_u64().unwrap() as usize;
+    let e1 = m[1]["end_byte"].as_u64().unwrap() as usize;
+    assert_eq!(&input[s1..e1], "医療記録システム");
+
+    assert_eq!(m[2]["matched"], true);
+    assert_eq!(m[2]["start_line"], 2);
+}
