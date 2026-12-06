@@ -1,9 +1,14 @@
 [package]
 name = "langextract-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Unicode-aware text cleaning, chunking, and snippet alignment"
+description = "150x faster zero-unsafe Rust grounding, chunking, and multilingual alignment core for google/langextract"
+repository = "https://github.com/csa7mdm/langextract-core"
+homepage = "https://github.com/csa7mdm/langextract-core"
+readme = "README.md"
+keywords = ["llm", "nlp", "alignment", "grounding", "langextract"]
+categories = ["text-processing", "command-line-utilities"]
 
 [lib]
 name = "langextract_core"

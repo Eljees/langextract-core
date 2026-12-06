@@ -59,7 +59,7 @@ fn py_align_snippets<'py>(
 }
 
 #[pymodule]
-fn langextract_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_clean_text, module)?)?;
     module.add_function(wrap_pyfunction!(py_chunk_text, module)?)?;
     module.add_function(wrap_pyfunction!(py_align_snippets, module)?)?;

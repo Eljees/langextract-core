@@ -1,0 +1,8 @@
+target/
+dist/
+__pycache__/
+*.pyc
+*.pyd
+*.so
+.venv/
+uv.lock

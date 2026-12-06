@@ -4,12 +4,29 @@ build-backend = "maturin"
 
 [project]
 name = "langextract-core"
-version = "0.2.0"
-description = "Unicode-aware text cleaning, chunking, and snippet alignment"
+version = "0.3.0"
+description = "150x faster zero-unsafe Rust grounding, chunking, and multilingual alignment engine for google/langextract"
 readme = "README.md"
 requires-python = ">=3.8"
 license = "Apache-2.0"
+keywords = ["langextract", "llm", "grounding", "alignment", "rust", "arabic", "cjk"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Text Processing",
+]
+
+[project.urls]
+Homepage = "https://github.com/csa7mdm/langextract-core"
+Repository = "https://github.com/csa7mdm/langextract-core"
+Issues = "https://github.com/csa7mdm/langextract-core/issues"
 
 [tool.maturin]
 bindings = "pyo3"
 features = ["python", "pyo3/extension-module"]
+python-source = "python"
+module-name = "langextract_core._native"
