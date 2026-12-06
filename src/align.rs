@@ -1,6 +1,31 @@
 use serde::Serialize;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 pub const DEFAULT_FUZZY_THRESHOLD: f64 = 0.80;
+const BLOCK_CHARS: usize = 128;
+
+#[derive(Default)]
+struct IdentityHasher(u64);
+
+impl Hasher for IdentityHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x100000001b3) ^ b as u64;
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<IdentityHasher>>;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct AlignmentMatch {
@@ -82,7 +107,7 @@ pub fn align_snippets_with_threshold(
 }
 
 fn align(input: &str, snippets: &[String], fuzzy_threshold: f64) -> AlignResult {
-    let mut input_chars = Vec::with_capacity(input.chars().count());
+    let mut input_chars = Vec::with_capacity(input.len() / 2 + 1);
     let mut current_line = 1;
 
     for (byte_offset, ch) in input.char_indices() {
@@ -131,13 +156,13 @@ fn align(input: &str, snippets: &[String], fuzzy_threshold: f64) -> AlignResult 
             if fuzzy_threshold == 1.0 || snippet.trim().is_empty() {
                 return None;
             }
-            let needle = FuzzyText::new(snippet);
+            let needle = FuzzyText::new_query(snippet);
             if needle.chars.is_empty() {
                 return None;
             }
             fuzzy_input
-                .get_or_insert_with(|| FuzzyText::new(input))
-                .best_match(&needle.chars, fuzzy_threshold)
+                .get_or_insert_with(|| FuzzyText::new_indexed(input))
+                .best_match(&needle, fuzzy_threshold)
                 .map(|(start, end, score)| {
                     let ceiling = (1.0 - f64::EPSILON).max(fuzzy_threshold);
                     ("fuzzy", start, end, score.min(ceiling))
@@ -178,16 +203,94 @@ struct Token {
     normalized_end: usize,
     source_start: usize,
     source_end: usize,
+    hash: u64,
+}
+
+type Mask512 = [u64; 8];
+const GLOBAL_TRIGRAM_WORDS: usize = 1024; // 65,536 bits (8 KB)
+
+#[inline]
+fn hash_chars(slice: &[char]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &c in slice {
+        h ^= c as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[inline]
+fn trigram_hash(a: char, b: char, c: char) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    h ^= a as u64;
+    h = h.wrapping_mul(0x100000001b3);
+    h ^= b as u64;
+    h = h.wrapping_mul(0x100000001b3);
+    h ^= c as u64;
+    h = h.wrapping_mul(0x100000001b3);
+    h ^ (h >> 33)
+}
+
+#[inline]
+fn trigram_bit512(h: u64) -> (usize, u64) {
+    let bit = (h as usize) & 511;
+    (bit >> 6, 1u64 << (bit & 63))
+}
+
+#[inline]
+fn trigram_bit_global(h: u64) -> (usize, u64) {
+    let bit = (h as usize) & 65535;
+    (bit >> 6, 1u64 << (bit & 63))
+}
+
+#[inline]
+fn set_trigram512(mask: &mut Mask512, h: u64) {
+    let (word, bit) = trigram_bit512(h);
+    mask[word] |= bit;
+}
+
+#[inline]
+fn mask_contains(haystack: &Mask512, needle: &Mask512) -> bool {
+    (haystack[0] & needle[0]) == needle[0]
+        && (haystack[1] & needle[1]) == needle[1]
+        && (haystack[2] & needle[2]) == needle[2]
+        && (haystack[3] & needle[3]) == needle[3]
+        && (haystack[4] & needle[4]) == needle[4]
+        && (haystack[5] & needle[5]) == needle[5]
+        && (haystack[6] & needle[6]) == needle[6]
+        && (haystack[7] & needle[7]) == needle[7]
+}
+
+fn build_piece_masks(needle: &[char], max_edits: usize) -> Option<Vec<Mask512>> {
+    let pieces = max_edits.saturating_add(1);
+    if needle.len() < pieces.saturating_mul(3) {
+        return None;
+    }
+    let mut masks = Vec::with_capacity(pieces);
+    for j in 0..pieces {
+        let start = j * needle.len() / pieces;
+        let end = (j + 1) * needle.len() / pieces;
+        let mut m = [0u64; 8];
+        for i in start..end.saturating_sub(2) {
+            set_trigram512(&mut m, trigram_hash(needle[i], needle[i + 1], needle[i + 2]));
+        }
+        masks.push(m);
+    }
+    Some(masks)
 }
 
 struct FuzzyText {
     chars: Vec<char>,
     tokens: Vec<Token>,
+    token_index: FastMap<u64, Vec<usize>>,
+    block_masks: Vec<Mask512>,
+    block_token_starts: Vec<usize>,
+    global_trigrams: Vec<u64>,
 }
 
 impl FuzzyText {
-    fn new(text: &str) -> Self {
-        let mut chars = Vec::new();
+    fn parse(text: &str) -> (Vec<char>, Vec<Token>) {
+        let mut chars = Vec::with_capacity(text.len() / 2 + 1);
         let mut tokens = Vec::new();
         let mut source_index = 0;
         let mut input = text.chars().peekable();
@@ -215,97 +318,338 @@ impl FuzzyText {
                 chars.extend(ch.to_lowercase());
             }
             if normalized_start != chars.len() {
+                let hash = hash_chars(&chars[normalized_start..]);
                 tokens.push(Token {
                     normalized_start,
                     normalized_end: chars.len(),
                     source_start,
                     source_end: source_index,
+                    hash,
                 });
             } else {
                 chars.truncate(tokens.last().map_or(0, |token| token.normalized_end));
             }
         }
-        Self { chars, tokens }
+        (chars, tokens)
     }
 
-    fn best_match(&self, needle: &[char], threshold: f64) -> Option<(usize, usize, f64)> {
-        // A normalization-equivalent window already has the highest possible score.
-        for first in &self.tokens {
-            let source = &self.chars[first.normalized_start..];
-            if source.starts_with(needle) {
-                let end = first.normalized_start + needle.len();
-                if let Ok(index) = self.tokens.binary_search_by_key(&end, |t| t.normalized_end) {
-                    return Some((first.source_start, self.tokens[index].source_end, 1.0));
+    fn new_query(text: &str) -> Self {
+        let (chars, tokens) = Self::parse(text);
+        Self {
+            chars,
+            tokens,
+            token_index: FastMap::default(),
+            block_masks: Vec::new(),
+            block_token_starts: Vec::new(),
+            global_trigrams: Vec::new(),
+        }
+    }
+
+    fn new_indexed(text: &str) -> Self {
+        let (chars, tokens) = Self::parse(text);
+        let mut token_index: FastMap<u64, Vec<usize>> =
+            FastMap::with_capacity_and_hasher(tokens.len() / 2 + 1, Default::default());
+        let num_blocks = chars.len().div_ceil(BLOCK_CHARS);
+        let mut block_token_starts = vec![0usize; num_blocks + 1];
+        let mut next_block = 0usize;
+        for (idx, token) in tokens.iter().enumerate() {
+            token_index.entry(token.hash).or_default().push(idx);
+            let b = token.normalized_start / BLOCK_CHARS;
+            while next_block <= b {
+                block_token_starts[next_block] = idx;
+                next_block += 1;
+            }
+        }
+        while next_block <= num_blocks {
+            block_token_starts[next_block] = tokens.len();
+            next_block += 1;
+        }
+        let mut block_masks = vec![[0u64; 8]; num_blocks];
+        let mut global_trigrams = vec![0u64; GLOBAL_TRIGRAM_WORDS];
+        if chars.len() >= 3 {
+            for i in 0..=chars.len() - 3 {
+                let h = trigram_hash(chars[i], chars[i + 1], chars[i + 2]);
+                set_trigram512(&mut block_masks[i / BLOCK_CHARS], h);
+                let (gw, gb) = trigram_bit_global(h);
+                global_trigrams[gw] |= gb;
+            }
+        }
+        Self {
+            chars,
+            tokens,
+            token_index,
+            block_masks,
+            block_token_starts,
+            global_trigrams,
+        }
+    }
+
+    #[inline]
+    fn block_union(&self, start_char: usize, max_len: usize) -> Mask512 {
+        let start_block = start_char / BLOCK_CHARS;
+        let end_char = start_char.saturating_add(max_len).min(self.chars.len());
+        if end_char < start_char + 3 || self.block_masks.is_empty() {
+            return [0u64; 8];
+        }
+        let last_trigram_start = end_char - 3;
+        let end_block = (last_trigram_start / BLOCK_CHARS).min(self.block_masks.len() - 1);
+        let mut acc = self.block_masks[start_block];
+        for m in &self.block_masks[start_block + 1..=end_block] {
+            for w in 0..8 {
+                acc[w] |= m[w];
+            }
+        }
+        acc
+    }
+
+    fn score_start(
+        &self,
+        index: usize,
+        needle: &[char],
+        threshold: f64,
+        best: &mut Option<(usize, usize, f64)>,
+        previous: &mut Vec<usize>,
+        current: &mut Vec<usize>,
+    ) {
+        let first = &self.tokens[index];
+        let floor = best.map_or(threshold, |(_, _, score)| score);
+        let max_len = ((needle.len() as f64 / floor).ceil() as usize).min(self.chars.len());
+        let max_edits = ((1.0 - floor) * max_len.max(needle.len()) as f64).ceil() as usize;
+        let outside = max_edits + 1;
+        let mut last = index;
+        let source = &self.chars[first.normalized_start..];
+
+        let initial_end = needle.len().min(max_edits);
+        for (column, cell) in previous[..=initial_end].iter_mut().enumerate() {
+            *cell = column;
+        }
+        if initial_end < needle.len() {
+            previous[initial_end + 1] = outside;
+        }
+
+        for (offset, ch) in source.iter().take(max_len).enumerate() {
+            let length = offset + 1;
+            let start = length.saturating_sub(max_edits).max(1);
+            let end = length.saturating_add(max_edits).min(needle.len());
+            if start > end {
+                break;
+            }
+            current[start - 1] = if start == 1 && length <= max_edits {
+                length
+            } else {
+                outside
+            };
+            if end < needle.len() {
+                current[end + 1] = outside;
+            }
+            let mut row_min = current[start - 1];
+            for column in start..=end {
+                let substitution =
+                    previous[column - 1] + usize::from(*ch != needle[column - 1]);
+                let distance = substitution.min(previous[column].min(current[column - 1]) + 1);
+                current[column] = distance;
+                row_min = row_min.min(distance);
+            }
+            if row_min > max_edits {
+                break;
+            }
+            std::mem::swap(previous, current);
+
+            let token = &self.tokens[last];
+            if first.normalized_start + length != token.normalized_end {
+                continue;
+            }
+            last += 1;
+            if end == needle.len() && previous[end] <= max_edits {
+                let width = length.max(needle.len());
+                let score = (width - previous[end]) as f64 / width as f64;
+                if score >= threshold
+                    && best.is_none_or(|(prior_start, _, prior)| {
+                        score > prior || (score == prior && first.source_start < prior_start)
+                    })
+                {
+                    *best = Some((first.source_start, token.source_end, score));
                 }
             }
         }
+    }
 
-        // Length difference alone bounds the score. Round the search bounds outward
-        // and apply the actual score test at each token boundary.
-        let mut previous = vec![0; needle.len() + 1];
-        let mut current = previous.clone();
-        let mut best = None;
+    fn best_match(&self, query: &FuzzyText, threshold: f64) -> Option<(usize, usize, f64)> {
+        let needle = &query.chars;
+        if needle.is_empty() || self.tokens.is_empty() {
+            return None;
+        }
 
-        for (index, first) in self.tokens.iter().enumerate() {
-            let floor = best.map_or(threshold, |(_, _, score)| score);
-            let max_len = ((needle.len() as f64 / floor).ceil() as usize).min(self.chars.len());
-            let max_edits = ((1.0 - floor) * max_len.max(needle.len()) as f64).ceil() as usize;
-            let outside = max_edits + 1;
-            let mut last = index;
-            let source = &self.chars[first.normalized_start..];
-
-            // One banded Levenshtein pass scores every eligible window starting
-            // at this token. Reuse the two rows for the next start.
-            let initial_end = needle.len().min(max_edits);
-            for (column, cell) in previous[..=initial_end].iter_mut().enumerate() {
-                *cell = column;
+        // 1. Exact normalization-equivalent check via rarest query token in token_index.
+        if !query.tokens.is_empty() {
+            let mut rarest: Option<(usize, &[usize])> = None;
+            let mut all_present = true;
+            for (q_idx, q_tok) in query.tokens.iter().enumerate() {
+                match self.token_index.get(&q_tok.hash) {
+                    Some(postings) => {
+                        if rarest.is_none_or(|(_, r)| postings.len() < r.len()) {
+                            rarest = Some((q_idx, postings.as_slice()));
+                        }
+                    }
+                    None => {
+                        all_present = false;
+                        break;
+                    }
+                }
             }
-            if initial_end < needle.len() {
-                previous[initial_end + 1] = outside;
-            }
-
-            for (offset, ch) in source.iter().take(max_len).enumerate() {
-                let length = offset + 1;
-                let start = length.saturating_sub(max_edits).max(1);
-                let end = length.saturating_add(max_edits).min(needle.len());
-                if start > end {
-                    break;
-                }
-                current[start - 1] = if start == 1 && length <= max_edits {
-                    length
-                } else {
-                    outside
-                };
-                if end < needle.len() {
-                    current[end + 1] = outside;
-                }
-                let mut row_min = current[start - 1];
-                for column in start..=end {
-                    let substitution =
-                        previous[column - 1] + usize::from(*ch != needle[column - 1]);
-                    let distance = substitution.min(previous[column].min(current[column - 1]) + 1);
-                    current[column] = distance;
-                    row_min = row_min.min(distance);
-                }
-                if row_min > max_edits {
-                    break;
-                }
-                std::mem::swap(&mut previous, &mut current);
-
-                let token = &self.tokens[last];
-                if first.normalized_start + length != token.normalized_end {
-                    continue;
-                }
-                last += 1;
-                if end == needle.len() && previous[end] <= max_edits {
-                    let width = length.max(needle.len());
-                    let score = (width - previous[end]) as f64 / width as f64;
-                    if score >= threshold && best.is_none_or(|(_, _, prior)| score > prior) {
-                        best = Some((first.source_start, token.source_end, score));
+            if all_present {
+                if let Some((q_idx, postings)) = rarest {
+                    for &pos in postings {
+                        if pos < q_idx {
+                            continue;
+                        }
+                        let start_idx = pos - q_idx;
+                        let end_idx = start_idx + query.tokens.len() - 1;
+                        if end_idx >= self.tokens.len() {
+                            continue;
+                        }
+                        let first = &self.tokens[start_idx];
+                        let last = &self.tokens[end_idx];
+                        if last.normalized_end - first.normalized_start == needle.len()
+                            && &self.chars[first.normalized_start..last.normalized_end] == needle
+                        {
+                            return Some((first.source_start, last.source_end, 1.0));
+                        }
                     }
                 }
             }
         }
+
+        // 1b. Global 64K-bit Ukkonen 3-gram count check: reject impossible queries in nanoseconds.
+        let query_trigram_bits: Vec<(usize, u64)> = if needle.len() >= 3 {
+            let mut bits = Vec::with_capacity(needle.len() - 2);
+            let mut global_hits = 0usize;
+            for i in 0..=needle.len() - 3 {
+                let h = trigram_hash(needle[i], needle[i + 1], needle[i + 2]);
+                let (gw, gb) = trigram_bit_global(h);
+                if (self.global_trigrams[gw] & gb) != 0 {
+                    global_hits += 1;
+                }
+                bits.push(trigram_bit512(h));
+            }
+            let init_max_len =
+                ((needle.len() as f64 / threshold).ceil() as usize).min(self.chars.len());
+            let init_max_edits =
+                ((1.0 - threshold) * init_max_len.max(needle.len()) as f64).ceil() as usize;
+            let min_global = bits.len().saturating_sub(init_max_edits.saturating_mul(3));
+            if global_hits < min_global {
+                return None;
+            }
+            bits
+        } else {
+            Vec::new()
+        };
+
+        let mut previous = vec![0; needle.len() + 1];
+        let mut current = vec![0; needle.len() + 1];
+        let mut best: Option<(usize, usize, f64)> = None;
+
+        // 2. Seeded fast path: check candidate starts suggested by the rarest matching query tokens
+        //    to tighten `best` (and therefore `max_edits`) before block-pruned verification.
+        let mut seed_starts: Vec<usize> = Vec::new();
+        if !query.tokens.is_empty() {
+            let mut token_postings: Vec<(usize, &[usize])> = query
+                .tokens
+                .iter()
+                .enumerate()
+                .filter_map(|(q_idx, q_tok)| {
+                    self.token_index
+                        .get(&q_tok.hash)
+                        .map(|p| (q_idx, p.as_slice()))
+                })
+                .collect();
+            token_postings.sort_unstable_by_key(|(_, p)| p.len());
+            for (q_idx, postings) in token_postings.into_iter().take(4) {
+                if postings.len() > 256 {
+                    break;
+                }
+                for &pos in postings {
+                    let base = pos.saturating_sub(q_idx);
+                    let lo = base.saturating_sub(1);
+                    let hi = (base + 1).min(self.tokens.len() - 1);
+                    for s in lo..=hi {
+                        seed_starts.push(s);
+                    }
+                }
+            }
+            seed_starts.sort_unstable();
+            seed_starts.dedup();
+            for &idx in &seed_starts {
+                self.score_start(idx, needle, threshold, &mut best, &mut previous, &mut current);
+            }
+        }
+
+        // 3. Exhaustive verification with 100%-exact Ukkonen + Pigeonhole block 3-gram pruning.
+        let mut cached_floor = -1.0f64;
+        let mut cached_max_len = 0usize;
+        let mut cached_min_trigrams = 0usize;
+        let mut piece_masks: Option<Vec<Mask512>> = None;
+
+        for block in 0..self.block_masks.len() {
+            let tok_start = self.block_token_starts[block];
+            let tok_end = self.block_token_starts[block + 1];
+            if tok_start == tok_end {
+                continue;
+            }
+            let floor = best.map_or(threshold, |(_, _, score)| score);
+            if floor != cached_floor {
+                cached_floor = floor;
+                cached_max_len =
+                    ((needle.len() as f64 / floor).ceil() as usize).min(self.chars.len());
+                let max_edits =
+                    ((1.0 - floor) * cached_max_len.max(needle.len()) as f64).ceil() as usize;
+                cached_min_trigrams = query_trigram_bits
+                    .len()
+                    .saturating_sub(max_edits.saturating_mul(3));
+                piece_masks = build_piece_masks(needle, max_edits);
+            }
+
+            if cached_min_trigrams > 0 || piece_masks.is_some() {
+                let block_start_char = block * BLOCK_CHARS;
+                let union = self.block_union(block_start_char, BLOCK_CHARS + cached_max_len);
+                let mut ok = true;
+                if cached_min_trigrams > 0 {
+                    let mut hits = 0usize;
+                    for &(w, b) in &query_trigram_bits {
+                        if (union[w] & b) != 0 {
+                            hits += 1;
+                            if hits >= cached_min_trigrams {
+                                break;
+                            }
+                        }
+                    }
+                    ok = hits >= cached_min_trigrams;
+                }
+                if ok {
+                    if let Some(ref masks) = piece_masks {
+                        ok = masks.iter().any(|pm| mask_contains(&union, pm));
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+            }
+
+            for index in tok_start..tok_end {
+                if seed_starts.binary_search(&index).is_ok() {
+                    continue;
+                }
+                self.score_start(
+                    index,
+                    needle,
+                    threshold,
+                    &mut best,
+                    &mut previous,
+                    &mut current,
+                );
+            }
+        }
+
         best
     }
 }
