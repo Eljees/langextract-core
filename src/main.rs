@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
-mod align;
-mod chunk;
-mod clean;
+use langextract_core::{
+    align_snippets_with_threshold, chunk_text, clean_text, DEFAULT_FUZZY_THRESHOLD,
+};
 
 use std::env;
 use std::fs;
@@ -53,6 +53,7 @@ fn main() {
     let mut max_chars: usize = 4000;
     let mut overlap: usize = 200;
     let mut snippets_arg: Option<String> = None;
+    let mut fuzzy_threshold = DEFAULT_FUZZY_THRESHOLD;
 
     let mut i = 2;
     while i < args.len() {
@@ -95,6 +96,18 @@ fn main() {
                     print_error("Missing value for --snippets");
                 }
             }
+            "--fuzzy-threshold" => {
+                let value = args
+                    .get(i + 1)
+                    .unwrap_or_else(|| print_error("Missing value for --fuzzy-threshold"));
+                fuzzy_threshold = value
+                    .parse()
+                    .unwrap_or_else(|_| print_error("Invalid number for --fuzzy-threshold"));
+                if !(0.0..=1.0).contains(&fuzzy_threshold) {
+                    print_error("--fuzzy-threshold must be between 0.0 and 1.0");
+                }
+                i += 2;
+            }
             opt => {
                 print_error(&format!("Unknown option: {}", opt));
             }
@@ -105,11 +118,11 @@ fn main() {
 
     match subcommand {
         "clean" => {
-            let res = clean::clean_text(&input_text);
+            let res = clean_text(&input_text);
             let json = serde_json::to_string(&res).unwrap_or_else(|e| print_error(&e.to_string()));
             println!("{}", json);
         }
-        "chunk" => match chunk::chunk_text(&input_text, max_chars, overlap) {
+        "chunk" => match chunk_text(&input_text, max_chars, overlap) {
             Ok(res) => {
                 let json =
                     serde_json::to_string(&res).unwrap_or_else(|e| print_error(&e.to_string()));
@@ -121,7 +134,8 @@ fn main() {
             let snippets_str =
                 snippets_arg.unwrap_or_else(|| print_error("Missing required option --snippets"));
             let snippets = parse_snippets(&snippets_str);
-            let res = align::align_snippets(&input_text, &snippets);
+            let res = align_snippets_with_threshold(&input_text, &snippets, fuzzy_threshold)
+                .unwrap_or_else(|e| print_error(e));
             let json = serde_json::to_string(&res).unwrap_or_else(|e| print_error(&e.to_string()));
             println!("{}", json);
         }

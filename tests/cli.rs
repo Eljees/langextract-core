@@ -128,6 +128,99 @@ fn test_align_exact_and_normalized() {
     assert_eq!(matches[2]["confidence"], 0.0);
 }
 
+fn check_fuzzy_span(prefix: &str, source: &str, snippet: &str, end_line: usize) {
+    let input = format!("{prefix}{source}\r\nunrelated");
+    let snippets = serde_json::json!([snippet]).to_string();
+    let (stdout, stderr, success) = run_cli(&["align", "--snippets", &snippets], Some(&input));
+    assert!(success, "{stderr}");
+    let result: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let hit = &result["matches"][0];
+    assert_eq!(hit["matched"], true);
+    assert_eq!(hit["method"], "fuzzy");
+    assert_eq!(hit["start_line"], 2);
+    assert_eq!(hit["end_line"], end_line);
+    assert_eq!(hit["start_byte"], prefix.len());
+    assert_eq!(hit["end_byte"], prefix.len() + source.len());
+    assert_eq!(hit["start_char"], prefix.chars().count());
+    assert_eq!(
+        hit["end_char"],
+        prefix.chars().count() + source.chars().count()
+    );
+    assert!((0.80..1.0).contains(&hit["confidence"].as_f64().unwrap()));
+}
+
+#[test]
+fn fuzzy_english_maps_multiline_span_with_an_inserted_word() {
+    check_fuzzy_span(
+        "😀 مقدمة\r\n",
+        "The archive securely stores every\r\n  signed receipt for later review",
+        "the archive securely stores signed reciept for later review",
+        3,
+    );
+}
+
+#[test]
+fn fuzzy_arabic_maps_hamza_tashkeel_tatweel_and_taa_marbuta() {
+    check_fuzzy_span("😀 header\r\n", "إِدَارَةُ المَـدْرَسَةِ", "اداره المدرسه", 2);
+}
+
+#[test]
+fn fuzzy_threshold_rejects_low_scores_and_one_disables_fallback() {
+    let input = "إدارة\nsome words\tcarry over";
+    let snippets = r#"["اداره","some words carry over","unsuitable"]"#;
+    for (threshold, index) in [("0.95", 2), ("1.0", 0)] {
+        let (stdout, stderr, success) = run_cli(
+            &[
+                "align",
+                "--snippets",
+                snippets,
+                "--fuzzy-threshold",
+                threshold,
+            ],
+            Some(input),
+        );
+        assert!(success, "{stderr}");
+        let result: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let missing = &result["matches"][index];
+        assert_eq!(missing["matched"], false);
+        assert_eq!(missing["confidence"], 0.0);
+        for key in [
+            "method",
+            "start_line",
+            "end_line",
+            "start_char",
+            "end_char",
+            "start_byte",
+            "end_byte",
+        ] {
+            assert!(missing.get(key).unwrap().is_null(), "{key}");
+        }
+        assert_eq!(result["matches"][1]["method"], "normalized");
+        if threshold == "0.95" {
+            assert_eq!(result["matches"][0]["method"], "fuzzy");
+        }
+    }
+}
+
+#[test]
+fn fuzzy_threshold_validates_input_and_accepts_the_score_boundary() {
+    let snippets = r#"["abcde"]"#;
+    let args = ["align", "--snippets", snippets, "--fuzzy-threshold"];
+    for invalid in ["NaN", "inf", "-0.1", "1.01", "invalid"] {
+        let (_, stderr, success) = run_cli(&[&args[..], &[invalid]].concat(), None);
+        assert!(!success);
+        assert!(stderr.contains("--fuzzy-threshold"));
+    }
+    let (stdout, stderr, success) = run_cli(&[&args[..], &["0.80"]].concat(), Some("abXde abYde"));
+    assert!(success, "{stderr}");
+    let result: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let hit = &result["matches"][0];
+    assert_eq!(hit["method"], "fuzzy");
+    assert_eq!(hit["confidence"], 0.8);
+    assert_eq!(hit["start_byte"], 0);
+    assert_eq!(hit["end_byte"], 5);
+}
+
 #[test]
 fn test_chunk_invalid_overlap() {
     let (stdout, stderr, success) = run_cli(

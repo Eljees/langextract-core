@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "langextract-core"
+version = "0.2.0"
+description = "Unicode-aware text cleaning, chunking, and snippet alignment"
+readme = "README.md"
+requires-python = ">=3.8"
+license = "Apache-2.0"
+
+[tool.maturin]
+bindings = "pyo3"
+features = ["python", "pyo3/extension-module"]

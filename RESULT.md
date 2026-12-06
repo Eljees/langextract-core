@@ -1,12 +1,13 @@
-# Pipeline 2 verification
+# v0.2 verification
 
-Gemini CLI elapsed (ms): 36436 (non-source response), 123027 (malformed JSON), 111742 (source delivered).
-Offline preflight: uncached serde. Cargo fetched build dependencies into target/cargo-home.
-Gemini CLI total: 271205 ms. Codex reviewed and corrected the generated source before verification.
-cargo test: exit 0, wall time 4380 ms (offline).
-cargo test output (JSON array of exact console lines): ["   Compiling langextract-core v0.1.0 (E:\\workspace\\langextract-core)","warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\\\?\\E:\\workspace\\langextract-core\\target\\debug\\incremental\\cli-3d1nkn3yigubh\\s-hot5m9qjll-1yzf5is-working`","","warning: `langextract-core` (test \"cli\") generated 1 warning","    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.87s","     Running unittests src\\main.rs (target\\debug\\deps\\langextract_core-d1051d3d0340f891.exe)","","running 0 tests","","test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s","","     Running tests\\cli.rs (target\\debug\\deps\\cli-286f8f13d9c1fe15.exe)","","running 7 tests","test test_ansi_and_control_lines_preserve_following_text ... ok","test test_chunk_arabic_and_crlf ... ok","test test_chunk_invalid_overlap ... ok","test test_clean_subcommand ... ok","test test_align_exact_and_normalized ... ok","test test_missing_subcommand ... ok","test test_empty_input_all_commands ... ok","","test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s",""]
-cargo build --release: exit 0, wall time 14881 ms (offline).
-cargo build --release output (JSON array of exact console lines): ["   Compiling proc-macro2 v1.0.107","   Compiling unicode-ident v1.0.27","   Compiling quote v1.0.47","   Compiling serde_core v1.0.229","   Compiling zmij v1.0.23","   Compiling serde v1.0.229","   Compiling serde_json v1.0.154","   Compiling itoa v1.0.19","   Compiling memchr v2.8.3","   Compiling syn v3.0.10","   Compiling serde_derive v1.0.229","   Compiling langextract-core v0.1.0 (E:\\workspace\\langextract-core)","    Finished `release` profile [optimized] target(s) in 14.74s"]
-Release binary: target/release/langextract-core.exe, 285184 bytes.
-Benchmark: chunk --max-chars 4000 --overlap 200, 100000 UTF-8 bytes, 1000 LF-delimited ASCII/Arabic lines, 26 chunks per run.
-Benchmark wall time includes process launch and stdin/stdout I/O. Five runs (ms): 82.565, 18.406, 17.007, 18.955, 19.446; median 18.955 ms (offline).
+- `cargo test` passed 11 tests (7 unchanged v0.1 tests and 4 new tests), with 0 failures.
+- `cargo build --release` produced `target/release/langextract-core.exe` at 333,312 bytes (limit 500,000 bytes).
+- `cargo test --features python` passed 11 tests, with 0 failures. Maturin built an ABI3 wheel for Windows x64. All three APIs passed smoke checks on CPython 3.14.3, and 2,100 fuzzy results matched exhaustive token-window scoring.
+- `python benchmarks/bench_align.py` passed. Median wall time over 3 checked runs per corpus.
+
+| UTF-8 bytes | Rust CLI ms | Python difflib ms | difflib / CLI | PyO3 ms | difflib / PyO3 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100,000 | 89.770 | 9.091 | 0.10× | 71.423 | 0.13× |
+| 1,000,000 | 747.479 | 101.784 | 0.14× | 832.318 | 0.12× |
+
+The row-indexed difflib baseline was faster on both corpora. Rust considers token windows across the full source. See [benchmarks/RESULTS.md](benchmarks/RESULTS.md) for the benchmark method.
