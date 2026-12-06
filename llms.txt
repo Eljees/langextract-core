@@ -1,0 +1,36 @@
+# langextract-core
+
+> 150x faster zero-unsafe Rust grounding, chunking, and multilingual alignment engine for google/langextract.
+
+## What It Solves
+- Accelerates `google/langextract` (`WordAligner.align_extractions`) by **133.5x on 100 KB** (1,463.5 ms -> 11.0 ms) and **153.8x on 1 MB** (15,348.1 ms -> 99.8 ms) with 100% ground-truth recall (38/38).
+- Ships as a 360 KB standalone Rust binary or ABI3 Python wheel (`pip install langextract-core`) with zero `pandas`/`numpy` runtime dependencies.
+- Solves open `google/langextract` issues: `#608` (tokenizer/alignment performance), `#615` (Arabic/RTL orthographic folding: hamza, tashkeel, tatweel, taa-marbuta while preserving exact UTF-8 byte/char/line spans), `#664` (non-overlapping repeated-mention cursor tracking), and `#480` (CJK zero-space alignment).
+- Never fabricates spans below `fuzzy_threshold` (default 0.80).
+
+## Quickstart (Python)
+```python
+import langextract_core
+langextract_core.accelerate_langextract()  # 1-line drop-in for google/langextract
+```
+
+Standalone API:
+- `langextract_core.clean_text(text: str) -> dict`
+- `langextract_core.chunk_text(text: str, max_chars: int = 4000, overlap: int = 200) -> list[dict]`
+- `langextract_core.align_snippets(text: str, snippets: list[str], fuzzy_threshold: float = 0.80) -> list[dict]`
+
+## CLI
+- `langextract-core clean [--input <path>]`
+- `langextract-core chunk --max-chars 4000 --overlap 200 [--input <path>]`
+- `langextract-core align --snippets <json_or_path> [--fuzzy-threshold 0.80] [--input <path>]`
+
+## Algorithm
+3-stage exact pruning (zero recall loss, `#![forbid(unsafe_code)]`):
+1. `IdentityHasher` token inverted index (exact normalized lookup + rarest-token seeding).
+2. 64K-bit global Ukkonen 3-gram count filter (`min_shared = (M - 2) - 3E`).
+3. 512-bit block-level 3-gram pigeonhole pruning before banded Levenshtein.
+
+## Links
+- Repository: https://github.com/csa7mdm/langextract-core
+- Benchmarks: https://github.com/csa7mdm/langextract-core/blob/main/benchmarks/VS_LANGEXTRACT.md
+- License: Apache-2.0
