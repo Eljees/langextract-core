@@ -5,7 +5,7 @@
 
 **150× faster zero-unsafe Rust grounding, chunking, and multilingual alignment engine for [`google/langextract`](https://github.com/google/langextract).**
 
-Drop it into any existing `google/langextract` Python pipeline with **one line of code**, or run it as a **360 KB standalone CLI / Rust library** with zero Python dependencies (`no pandas`, `no numpy`, `no google-cloud-storage`).
+Drop it into any existing `google/langextract` Python pipeline with **one line of code**, run it as a **360 KB standalone CLI / Rust library** with zero Python dependencies (`no pandas`, `no numpy`, `no google-cloud-storage`), or deploy it as a **<13.5 MB RAM / 973 RPS production A2A v1.0 + MCP 2.0 microservice** via [`a2a-gateway`](https://github.com/csa7mdm/a2a-gateway) (`cargo install a2a-gateway --features langextract-agent`).
 
 ---
 
@@ -63,7 +63,7 @@ matches = langextract_core.align_snippets(
 )
 ```
 
-### 3. Standalone CLI (360 KB Static Binary — No Python Required)
+### 3. Standalone CLI (360 KB Static Binary - No Python Required)
 
 ```bash
 cargo build --release
@@ -107,4 +107,4 @@ Open a [GitHub Discussion](https://github.com/csa7mdm/langextract-core/discussio
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE).
+Apache-2.0 - see [LICENSE](LICENSE).
