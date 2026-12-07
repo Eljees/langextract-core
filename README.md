@@ -7,6 +7,8 @@
 
 Drop it into any existing `google/langextract` Python pipeline with **one line of code**, run it as a **360 KB standalone CLI / Rust library** with zero Python dependencies (`no pandas`, `no numpy`, `no google-cloud-storage`), or deploy it as a **<13.5 MB RAM / 973 RPS production A2A v1.0 + MCP 2.0 microservice** via [`a2a-gateway`](https://github.com/csa7mdm/a2a-gateway) (`cargo install a2a-gateway --features langextract-agent`).
 
+Part of the Maqam zero-unsafe Rust & local-first AI stack: [`mizan`](https://github.com/csa7mdm/mizan) (multi-agent control plane), [`a2a-gateway`](https://github.com/csa7mdm/a2a-gateway) (A2A/MCP edge router), and [`maqam-proof`](https://github.com/csa7mdm/maqam-proof) (cryptographic provenance & evidence receipts).
+
 ---
 
 ## Verified Benchmark vs `google/langextract 1.7.2`
