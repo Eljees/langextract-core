@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a reproducible bug or unexpected behavior
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Exact command, input, or config to reproduce the issue.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, runtime version (Node / Rust / .NET / Python), and package version.
+    validations:
+      required: true
