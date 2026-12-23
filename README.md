@@ -2,6 +2,9 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-zero%20unsafe-orange.svg)](#architecture)
+[![PyPI downloads](https://img.shields.io/pypi/dm/langextract-core.svg)](https://pypi.org/project/langextract-core/)
+[![Crates.io downloads](https://img.shields.io/crates/d/langextract-core.svg)](https://crates.io/crates/langextract-core)
+[![GitHub stars](https://img.shields.io/github/stars/csa7mdm/langextract-core.svg)](https://github.com/csa7mdm/langextract-core/stargazers)
 
 **150× faster zero-unsafe Rust grounding, chunking, and multilingual alignment engine for [`google/langextract`](https://github.com/google/langextract).**
 
@@ -50,6 +53,8 @@ langextract_core.accelerate_langextract()  # 150x faster WordAligner in place!
 
 # Your existing google/langextract code runs unchanged.
 ```
+
+> **Using langextract-core in your pipeline?** If the Rust alignment speedup or Arabic/CJK fixes helped your throughput, a [GitHub star](https://github.com/csa7mdm/langextract-core/stargazers) helps other `langextract` users find it (and [open an issue](https://github.com/csa7mdm/langextract-core/issues/new) for any edge-case text corpus).
 
 ### 2. Standalone Python API (Zero `pandas`/`numpy`)
 
