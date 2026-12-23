@@ -79,6 +79,42 @@ cat document.txt | ./target/release/langextract-core chunk --max-chars 4000 --ov
 cat document.txt | ./target/release/langextract-core align --snippets '["Aspirin 100mg"]' --fuzzy-threshold 0.80
 ```
 
+### 4. Set a Fuzzy Threshold in Python and Rust
+
+The fuzzy threshold ranges from `0.0` to `1.0` and defaults to `0.80`.
+A higher value requires a closer match. For example, `abcde` matches
+`abXde` with a score of `0.80` at the default threshold but is rejected
+when the threshold is `0.90`.
+
+**Python** (after `pip install langextract-core`):
+
+```python
+from langextract_core import align_snippets
+
+text = "abXde abYde"
+snippets = ["abcde"]
+
+assert align_snippets(text, snippets)[0]["matched"]
+assert not align_snippets(text, snippets, fuzzy_threshold=0.90)[0]["matched"]
+```
+
+**Rust** (after `cargo add langextract-core`):
+
+```rust
+use langextract_core::{align_snippets, align_snippets_with_threshold};
+
+fn main() {
+    let text = "abXde abYde";
+    let snippets = ["abcde".to_string()];
+
+    let default = align_snippets(text, &snippets);
+    let strict = align_snippets_with_threshold(text, &snippets, 0.90)
+        .expect("threshold must be between 0 and 1");
+    assert!(default.matches[0].matched);
+    assert!(!strict.matches[0].matched);
+}
+```
+
 ---
 
 ## Architecture: How It Achieves 153× Speedup With Zero Recall Loss
